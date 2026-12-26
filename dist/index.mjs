@@ -60,6 +60,26 @@ function BlitzComponent() {
         );
       }
     },
+    // Dev only: the generated router depends on which files exist in pages/,
+    // so adding or removing one must regenerate it. Edits to existing pages
+    // are left to normal HMR.
+    configureServer(server) {
+      server.watcher.add(pagesDir);
+      const onAddOrUnlink = (file) => {
+        const rel = path.relative(pagesDir, file);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel))
+          return;
+        if (!PAGE_EXTS.some((ext) => file.endsWith(ext)))
+          return;
+        const mod = server.moduleGraph.getModuleById(RESOLVED_ID);
+        if (!mod)
+          return;
+        server.moduleGraph.invalidateModule(mod);
+        server.ws.send({ type: "full-reload" });
+      };
+      server.watcher.on("add", onAddOrUnlink);
+      server.watcher.on("unlink", onAddOrUnlink);
+    },
     resolveId(id) {
       if (id === VIRTUAL_ID)
         return RESOLVED_ID;

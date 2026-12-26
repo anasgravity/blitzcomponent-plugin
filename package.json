@@ -19,7 +19,8 @@
   ],
   "scripts": {
     "build": "unbuild",
-    "dev": "unbuild --stub"
+    "dev": "unbuild --stub",
+    "test": "node --test"
   },
   "keywords": [
     "vite-plugin",
