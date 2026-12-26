@@ -234,13 +234,14 @@ function detectSpecial(projectRoot, pagesDir) {
   };
 }
 function buildTree(dir, skipSpecial = false) {
-  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmp(a.name, b.name));
   const node = { layout: null, index: null, pages: [], children: [] };
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       const child = buildTree(full);
       child.segment = toSegment(entry.name);
+      child.name = entry.name;
       node.children.push(child);
       continue;
     }
@@ -255,9 +256,24 @@ function buildTree(dir, skipSpecial = false) {
     else if (base === "index")
       node.index = full;
     else
-      node.pages.push({ segment: toSegment(base), file: full });
+      node.pages.push({ segment: toSegment(base), file: full, name: entry.name });
   }
   return node;
+}
+function cmp(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function segmentRank(segment) {
+  if (segment === "*")
+    return 2;
+  return segment.startsWith(":") ? 1 : 0;
+}
+function sortedEntries(node) {
+  const items = [
+    ...node.pages.map((page) => ({ kind: 0, segment: page.segment, name: page.name, page })),
+    ...node.children.map((child) => ({ kind: 1, segment: child.segment, name: child.name, child }))
+  ];
+  return items.sort((a, b) => segmentRank(a.segment) - segmentRank(b.segment) || cmp(a.segment, b.segment) || a.kind - b.kind || cmp(a.name, b.name));
 }
 function toSegment(name) {
   const catchAll = name.match(/^\[\.\.\.(.+)\]$/);
@@ -299,12 +315,13 @@ function renderChildren(node, idFor, pathPrefix) {
     const el = idFor(node.index);
     out.push(pathPrefix ? `{ path: ${JSON.stringify(pathPrefix)}, element: React.createElement(${el}) }` : `{ index: true, element: React.createElement(${el}) }`);
   }
-  for (const page of node.pages) {
-    const el = idFor(page.file);
-    const p = pathPrefix ? `${pathPrefix}/${page.segment}` : page.segment;
-    out.push(`{ path: ${JSON.stringify(p)}, element: React.createElement(${el}) }`);
-  }
-  for (const child of node.children) {
+  for (const { page, child } of sortedEntries(node)) {
+    if (page) {
+      const el = idFor(page.file);
+      const p = pathPrefix ? `${pathPrefix}/${page.segment}` : page.segment;
+      out.push(`{ path: ${JSON.stringify(p)}, element: React.createElement(${el}) }`);
+      continue;
+    }
     const childPath = pathPrefix ? `${pathPrefix}/${child.segment}` : child.segment;
     if (child.layout) {
       const layoutId = idFor(child.layout);

@@ -37,6 +37,13 @@ function pageExt(name) {
  *     _404.tsx         → catch-all path "*"
  *     _loader.ts       → async loader (default export: () => Promise<any>); resolved before mount, passed as `data` prop to _app
  *
+ *   Route order (deterministic, independent of the filesystem): at each level
+ *   the index route comes first, then pages and folders sorted by segment kind
+ *   (static, then dynamic `:x`, then catch-all `*`), then by segment name
+ *   (plain code-unit compare, not locale-aware), with a page before a folder of
+ *   the same name. react-router ranks routes by specificity itself, so this
+ *   only decides ties and keeps the generated module stable.
+ *
  *   Pages directory: auto-detected as `src/pages` or `pages`.
  *   Special files (_app, _error, _404, _loader) are looked up in `pages/` first, then `src/` (or root).
  *
@@ -311,7 +318,9 @@ function detectSpecial(projectRoot, pagesDir) {
  * `skipSpecial` excludes _app/error/404 — only meaningful at the root level.
  */
 function buildTree(dir, skipSpecial = false) {
-	const entries = fs.readdirSync(dir, { withFileTypes: true });
+	// Sorted so duplicates (index.jsx + index.tsx) resolve the same on every OS: last name wins.
+	const entries = fs.readdirSync(dir, { withFileTypes: true })
+		.sort((a, b) => cmp(a.name, b.name));
 	const node = { layout: null, index: null, pages: [], children: [] };
 
 	for (const entry of entries) {
@@ -320,6 +329,7 @@ function buildTree(dir, skipSpecial = false) {
 		if (entry.isDirectory()) {
 			const child = buildTree(full);
 			child.segment = toSegment(entry.name);
+			child.name = entry.name;
 			node.children.push(child);
 			continue;
 		}
@@ -332,10 +342,37 @@ function buildTree(dir, skipSpecial = false) {
 
 		if (base === "layout") node.layout = full;
 		else if (base === "index") node.index = full;
-		else node.pages.push({ segment: toSegment(base), file: full });
+		else node.pages.push({ segment: toSegment(base), file: full, name: entry.name });
 	}
 
 	return node;
+}
+
+// Plain code-unit string compare: same result on every OS and locale.
+function cmp(a, b) {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// 0 = static, 1 = dynamic (":id"), 2 = catch-all ("*").
+function segmentRank(segment) {
+	if (segment === "*") return 2;
+	return segment.startsWith(":") ? 1 : 0;
+}
+
+/**
+ * Pages and folders of one level in route order (see "Route order" above):
+ * segment kind, then segment, then page before folder, then file name.
+ */
+function sortedEntries(node) {
+	const items = [
+		...node.pages.map((page) => ({ kind: 0, segment: page.segment, name: page.name, page })),
+		...node.children.map((child) => ({ kind: 1, segment: child.segment, name: child.name, child }))
+	];
+	return items.sort((a, b) =>
+		segmentRank(a.segment) - segmentRank(b.segment) ||
+		cmp(a.segment, b.segment) ||
+		a.kind - b.kind ||
+		cmp(a.name, b.name));
 }
 
 function toSegment(name) {
@@ -388,13 +425,14 @@ function renderChildren(node, idFor, pathPrefix) {
 			: `{ index: true, element: React.createElement(${el}) }`);
 	}
 
-	for (const page of node.pages) {
-		const el = idFor(page.file);
-		const p = pathPrefix ? `${pathPrefix}/${page.segment}` : page.segment;
-		out.push(`{ path: ${JSON.stringify(p)}, element: React.createElement(${el}) }`);
-	}
+	for (const { page, child } of sortedEntries(node)) {
+		if (page) {
+			const el = idFor(page.file);
+			const p = pathPrefix ? `${pathPrefix}/${page.segment}` : page.segment;
+			out.push(`{ path: ${JSON.stringify(p)}, element: React.createElement(${el}) }`);
+			continue;
+		}
 
-	for (const child of node.children) {
 		const childPath = pathPrefix ? `${pathPrefix}/${child.segment}` : child.segment;
 
 		if (child.layout) {
