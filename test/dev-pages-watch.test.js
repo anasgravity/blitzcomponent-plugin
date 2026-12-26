@@ -82,9 +82,7 @@ test("dev server picks up added and removed pages without a restart", async (t) 
 	assert.match(initial, /path: "contact"/);
 	assert.doesNotMatch(initial, /path: "about"/);
 
-	await waitFor(() => Object.keys(server.watcher.getWatched()).some((d) => d.startsWith(path.join(root, "src", "pages"))), {
-		message: "watcher to include pages/"
-	});
+	await waitForWatcherArmed(server, path.join(root, "src", "pages"));
 
 	fs.writeFileSync(path.join(root, "src", "pages", "about.jsx"), "export default () => null;\n");
 	await waitFor(async () => /path: "about"/.test(await entry()), { message: "added page in router module" });
@@ -115,4 +113,32 @@ test("dev server picks up special files added to and removed from src/ without a
 	fs.rmSync(appFile);
 	await waitFor(async () => !wrapsWithApp(await entry()), { message: "router module to drop src/_app.jsx" });
 	assert.match(await entry(), /React\.createElement\(React\.Fragment, null/);
+});
+
+test("dev server does not reload when test or declaration files are added to pages/", async (t) => {
+	const root = makeFixture();
+	const { server, entry } = await startDevServer(t, root);
+	const pages = path.join(root, "src", "pages");
+	const reloads = [];
+	server.ws.send = (payload) => { reloads.push(payload); };
+
+	await entry(); // load the router module so a reload would be sent
+	await waitForWatcherArmed(server, pages);
+
+	// Our listener is registered after the plugin's, so once it sees an add
+	// the plugin has already decided whether to reload.
+	const seen = new Set();
+	const onAdd = (file) => seen.add(file);
+	server.watcher.on("add", onAdd);
+	t.after(() => server.watcher.off("add", onAdd));
+
+	const ignored = ["x.test.jsx", "x.spec.tsx", "x.d.ts"].map((f) => path.join(pages, f));
+	for (const file of ignored) fs.writeFileSync(file, "export default () => null;\n");
+	await waitFor(() => ignored.every((f) => seen.has(f)), { message: "watcher to report the ignored files" });
+	assert.deepEqual(reloads, []);
+
+	// Control: a real page still triggers a reload.
+	fs.writeFileSync(path.join(pages, "real.jsx"), "export default () => null;\n");
+	await waitFor(() => reloads.length > 0, { message: "reload for a real page" });
+	assert.deepEqual(reloads, [{ type: "full-reload" }]);
 });

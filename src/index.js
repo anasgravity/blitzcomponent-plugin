@@ -7,6 +7,14 @@ const RESOLVED_ID = "\0" + VIRTUAL_ID;
 const PAGE_EXTS = [".tsx", ".jsx", ".ts", ".js"];
 // Special files looked up in pages/ first, then directly in src/ (or root).
 const SPECIAL_BASES = ["_app", "_error", "_404", "_loader"];
+// Type declarations (x.d.ts) and tests (x.test.tsx, x.spec.js) are never pages.
+const NON_PAGE_RE = /(\.d\.[cm]?ts|\.(test|spec)\.(tsx|jsx|ts|js))$/;
+
+// Page extension of a file name, or null if it isn't a page/special file.
+function pageExt(name) {
+	if (NON_PAGE_RE.test(name)) return null;
+	return PAGE_EXTS.find((e) => name.endsWith(e)) ?? null;
+}
 
 /**
  * Vite plugin – Blitz component generator + file-system router.
@@ -110,7 +118,7 @@ export default function BlitzComponent() {
 				return !!rel && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
 			};
 			const affectsRouter = (file) => {
-				const ext = PAGE_EXTS.find((e) => file.endsWith(e));
+				const ext = pageExt(path.basename(file));
 				if (!ext) return false;
 				if (isInside(pagesDir, file)) return true;
 				return path.dirname(file) === resolveSrcDir(projectRoot) &&
@@ -261,16 +269,16 @@ if (!container) throw new Error("[blitz-router] #root not found");
 })();`;
 }
 
-/**
- * Look up special files. _app/_error/_404 are checked in pages/ first, then in
- * src/ (or projectRoot if there's no src/). _loader is only checked in src/ or root.
- */
 function resolveSrcDir(projectRoot) {
 	return fs.existsSync(path.join(projectRoot, "src"))
 		? path.join(projectRoot, "src")
 		: projectRoot;
 }
 
+/**
+ * Look up special files. _app/_error/_404 are checked in pages/ first, then in
+ * src/ (or projectRoot if there's no src/). _loader is only checked in src/ or root.
+ */
 function detectSpecial(projectRoot, pagesDir) {
 	const srcDir = resolveSrcDir(projectRoot);
 
@@ -316,7 +324,7 @@ function buildTree(dir, skipSpecial = false) {
 			continue;
 		}
 
-		const ext = PAGE_EXTS.find((e) => entry.name.endsWith(e));
+		const ext = pageExt(entry.name);
 		if (!ext) continue;
 		const base = entry.name.slice(0, -ext.length);
 

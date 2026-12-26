@@ -13,6 +13,12 @@ const VIRTUAL_ID = "virtual:blitz-router";
 const RESOLVED_ID = "\0" + VIRTUAL_ID;
 const PAGE_EXTS = [".tsx", ".jsx", ".ts", ".js"];
 const SPECIAL_BASES = ["_app", "_error", "_404", "_loader"];
+const NON_PAGE_RE = /(\.d\.[cm]?ts|\.(test|spec)\.(tsx|jsx|ts|js))$/;
+function pageExt(name) {
+  if (NON_PAGE_RE.test(name))
+    return null;
+  return PAGE_EXTS.find((e) => name.endsWith(e)) ?? null;
+}
 function BlitzComponent() {
   let appName = "";
   let namespace = "";
@@ -78,7 +84,7 @@ function BlitzComponent() {
         return !!rel && rel !== ".." && !rel.startsWith(".." + path__default.sep) && !path__default.isAbsolute(rel);
       };
       const affectsRouter = (file) => {
-        const ext = PAGE_EXTS.find((e) => file.endsWith(e));
+        const ext = pageExt(path__default.basename(file));
         if (!ext)
           return false;
         if (isInside(pagesDir, file))
@@ -245,7 +251,7 @@ function buildTree(dir, skipSpecial = false) {
       node.children.push(child);
       continue;
     }
-    const ext = PAGE_EXTS.find((e) => entry.name.endsWith(e));
+    const ext = pageExt(entry.name);
     if (!ext)
       continue;
     const base = entry.name.slice(0, -ext.length);
