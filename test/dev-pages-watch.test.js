@@ -35,8 +35,29 @@ function makeFixture() {
 	return root;
 }
 
-test("dev server picks up added and removed pages without a restart", async (t) => {
-	const root = makeFixture();
+// `getWatched()` lists a directory before chokidar's initial scan has armed it,
+// so an add right after can be lost. Write throwaway non-page probe files until
+// the watcher reports one, then remove them.
+async function waitForWatcherArmed(server, dir) {
+	const probes = [];
+	let seen = false;
+	const onAdd = (file) => { if (probes.includes(file)) seen = true; };
+	server.watcher.on("add", onAdd);
+	try {
+		await waitFor(() => {
+			if (seen) return true;
+			const probe = path.join(dir, `watch-probe-${probes.length}.txt`);
+			probes.push(probe);
+			fs.writeFileSync(probe, "");
+			return false;
+		}, { interval: 100, message: `watcher to report adds in ${dir}` });
+	} finally {
+		server.watcher.off("add", onAdd);
+		for (const probe of probes) fs.rmSync(probe, { force: true });
+	}
+}
+
+async function startDevServer(t, root) {
 	const server = await createServer({
 		root,
 		configFile: false,
@@ -49,8 +70,13 @@ test("dev server picks up added and removed pages without a restart", async (t) 
 		await server.close();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
-
 	const entry = async () => (await server.transformRequest(ENTRY))?.code ?? "";
+	return { server, entry };
+}
+
+test("dev server picks up added and removed pages without a restart", async (t) => {
+	const root = makeFixture();
+	const { server, entry } = await startDevServer(t, root);
 
 	const initial = await entry();
 	assert.match(initial, /path: "contact"/);
@@ -65,4 +91,28 @@ test("dev server picks up added and removed pages without a restart", async (t) 
 
 	fs.rmSync(path.join(root, "src", "pages", "contact.jsx"));
 	await waitFor(async () => !/path: "contact"/.test(await entry()), { message: "removed page to leave router module" });
+});
+
+test("dev server picks up special files added to and removed from src/ without a restart", async (t) => {
+	const root = makeFixture();
+	const { server, entry } = await startDevServer(t, root);
+	const appFile = path.join(root, "src", "_app.jsx");
+	// Vite rewrites the absolute import to "/src/_app.jsx"; the app must wrap the router.
+	const wrapsWithApp = (code) => {
+		const id = code.match(/^import (P\d+) from "\/src\/_app\.jsx";$/m)?.[1];
+		return !!id && code.includes(`React.createElement(${id}, { data }, React.createElement(RouterProvider`);
+	};
+
+	const initial = await entry();
+	assert.ok(!wrapsWithApp(initial), "router must not use _app before it exists");
+	assert.match(initial, /React\.createElement\(React\.Fragment, null/);
+
+	await waitForWatcherArmed(server, path.join(root, "src"));
+
+	fs.writeFileSync(appFile, "export default ({ children }) => children;\n");
+	await waitFor(async () => wrapsWithApp(await entry()), { message: "router module to wrap with src/_app.jsx" });
+
+	fs.rmSync(appFile);
+	await waitFor(async () => !wrapsWithApp(await entry()), { message: "router module to drop src/_app.jsx" });
+	assert.match(await entry(), /React\.createElement\(React\.Fragment, null/);
 });

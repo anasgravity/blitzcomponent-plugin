@@ -5,6 +5,8 @@ import fs from "node:fs";
 const VIRTUAL_ID = "virtual:blitz-router";
 const RESOLVED_ID = "\0" + VIRTUAL_ID;
 const PAGE_EXTS = [".tsx", ".jsx", ".ts", ".js"];
+// Special files looked up in pages/ first, then directly in src/ (or root).
+const SPECIAL_BASES = ["_app", "_error", "_404", "_loader"];
 
 /**
  * Vite plugin – Blitz component generator + file-system router.
@@ -98,15 +100,24 @@ export default function BlitzComponent() {
 			}
 		},
 
-		// Dev only: the generated router depends on which files exist in pages/,
-		// so adding or removing one must regenerate it. Edits to existing pages
-		// are left to normal HMR.
+		// Dev only: the generated router depends on which files exist in pages/
+		// (and on special files directly in src/), so adding or removing one must
+		// regenerate it. Edits to existing files are left to normal HMR.
 		configureServer(server) {
 			server.watcher.add(pagesDir);
+			const isInside = (dir, file) => {
+				const rel = path.relative(dir, file);
+				return !!rel && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+			};
+			const affectsRouter = (file) => {
+				const ext = PAGE_EXTS.find((e) => file.endsWith(e));
+				if (!ext) return false;
+				if (isInside(pagesDir, file)) return true;
+				return path.dirname(file) === resolveSrcDir(projectRoot) &&
+					SPECIAL_BASES.includes(path.basename(file, ext));
+			};
 			const onAddOrUnlink = (file) => {
-				const rel = path.relative(pagesDir, file);
-				if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
-				if (!PAGE_EXTS.some((ext) => file.endsWith(ext))) return;
+				if (!affectsRouter(file)) return;
 				const mod = server.moduleGraph.getModuleById(RESOLVED_ID);
 				if (!mod) return;
 				server.moduleGraph.invalidateModule(mod);
@@ -254,10 +265,14 @@ if (!container) throw new Error("[blitz-router] #root not found");
  * Look up special files. _app/_error/_404 are checked in pages/ first, then in
  * src/ (or projectRoot if there's no src/). _loader is only checked in src/ or root.
  */
-function detectSpecial(projectRoot, pagesDir) {
-	const srcDir = fs.existsSync(path.join(projectRoot, "src"))
+function resolveSrcDir(projectRoot) {
+	return fs.existsSync(path.join(projectRoot, "src"))
 		? path.join(projectRoot, "src")
 		: projectRoot;
+}
+
+function detectSpecial(projectRoot, pagesDir) {
+	const srcDir = resolveSrcDir(projectRoot);
 
 	const findIn = (dir, base) => {
 		for (const ext of PAGE_EXTS) {
@@ -305,7 +320,7 @@ function buildTree(dir, skipSpecial = false) {
 		if (!ext) continue;
 		const base = entry.name.slice(0, -ext.length);
 
-		if (skipSpecial && (base === "_app" || base === "_error" || base === "_404" || base === "_loader")) continue;
+		if (skipSpecial && SPECIAL_BASES.includes(base)) continue;
 
 		if (base === "layout") node.layout = full;
 		else if (base === "index") node.index = full;
